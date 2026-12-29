@@ -1,0 +1,87 @@
+name: Compilar y publicar
+
+on:
+  push:
+    branches: [main]
+    paths: ["firmware/**", "web/**", ".github/workflows/publicar.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  CORE: "3.3.13"
+  # Mismo modelo de placa y particion que elegiste en el Arduino IDE
+  FQBN: "esp32:esp32:esp32:PartitionScheme=min_spiffs"
+  ESP32_INDEX: "https://espressif.github.io/arduino-esp32/package_esp32_index.json"
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Revisar config.h
+        run: |
+          usuario=$(sed -n 's/^#define GITHUB_USUARIO *"\(.*\)".*/\1/p' firmware/config.h)
+          repo=$(sed -n 's/^#define GITHUB_REPO *"\(.*\)".*/\1/p' firmware/config.h)
+          if [ "${usuario,,}/${repo,,}" != "${GITHUB_REPOSITORY,,}" ]; then
+            echo "::error file=firmware/config.h::Dice $usuario/$repo pero este repositorio es $GITHUB_REPOSITORY"
+            exit 1
+          fi
+
+      - uses: actions/cache@v6
+        with:
+          path: ~/.arduino15
+          key: esp32-${{ env.CORE }}
+
+      - name: Instalar compilador
+        run: |
+          mkdir -p "$HOME/bin"
+          curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | BINDIR="$HOME/bin" sh
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/bin:$PATH"
+          arduino-cli core update-index --additional-urls "$ESP32_INDEX"
+          arduino-cli core install "esp32:esp32@$CORE" --additional-urls "$ESP32_INDEX"
+          arduino-cli lib update-index
+          grep -vE '^[[:space:]]*(#|$)' firmware/librerias.txt | tr -d '\r' | while read -r lib; do
+            arduino-cli lib install "$lib" </dev/null
+          done
+
+      - name: Compilar
+        run: |
+          arduino-cli compile --fqbn "$FQBN" \
+            --build-property "compiler.cpp.extra_flags=-DFW_VERSION=$GITHUB_RUN_NUMBER" \
+            --output-dir build firmware
+
+      - name: Preparar la pagina
+        run: |
+          v="$GITHUB_RUN_NUMBER"
+          mkdir -p sitio
+          cp -r web/. sitio/
+          cp firmware/programa.h sitio/programa.txt
+          cp build/firmware.ino.bin "sitio/firmware-$v.bin"
+          jq -n --argjson version "$v" \
+            --arg archivo "firmware-$v.bin" \
+            --argjson tamano "$(stat -c %s "sitio/firmware-$v.bin")" \
+            --arg sha256 "$(sha256sum "sitio/firmware-$v.bin" | cut -d' ' -f1)" \
+            --arg fecha "$(date -u +%FT%TZ)" \
+            --arg repo "$GITHUB_REPOSITORY" \
+            '{version:$version,archivo:$archivo,tamano:$tamano,sha256:$sha256,fecha:$fecha,repo:$repo}' > sitio/version.json
+          cat sitio/version.json
+
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: sitio
+      - id: deploy
+        uses: actions/deploy-pages@v5
