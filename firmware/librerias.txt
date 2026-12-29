@@ -1,0 +1,2 @@
+# Librerias de Arduino que usa programa.h, una por linea. Ejemplo (quita el #):
+# Adafruit SSD1306

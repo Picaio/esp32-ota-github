@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Programa tu ESP32 desde la web</title>
+<style>
+:root{--fondo:#f3f6f1;--tinta:#18211b;--suave:#566259;--linea:#cbd5cc;--verde:#157a3c;--panel:#fff;--rojo:#b3261e}
+@media(prefers-color-scheme:dark){:root{--fondo:#151a17;--tinta:#eaf1eb;--suave:#a3b1a7;--linea:#36413a;--verde:#52cf80;--panel:#1d2420;--rojo:#ff8a80}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--fondo);color:var(--tinta);font:17px/1.5 system-ui,sans-serif}
+main{max-width:860px;margin:auto;padding:28px 20px 60px}
+header{display:flex;align-items:center;gap:12px;font-weight:600}
+header svg{width:40px;height:40px;flex:none}
+h1{font-size:clamp(1.9rem,6vw,3rem);line-height:1.1;margin:32px 0 10px;text-wrap:balance}
+p{max-width:60ch;margin:0 0 20px;color:var(--suave)}
+.acciones{display:flex;flex-wrap:wrap;gap:12px}
+.boton{padding:13px 20px;border-radius:8px;border:2px solid var(--verde);color:var(--verde);font-weight:600;text-decoration:none}
+.boton.lleno{background:var(--verde);color:var(--fondo)}
+.boton:focus-visible{outline:3px solid var(--tinta);outline-offset:3px}
+.estado{display:grid;grid-template-columns:auto 1fr;gap:28px;align-items:center;margin:36px 0;padding:24px 0;border-block:1px solid var(--linea)}
+#version{font-size:clamp(4rem,18vw,8rem);line-height:1;font-weight:750;font-variant-numeric:tabular-nums;color:var(--verde)}
+#fase{font-size:1.35rem;font-weight:650}
+#fase.error{color:var(--rojo)}
+#detalle{color:var(--suave)}
+#detalle a{color:var(--verde)}
+h2{font-size:1.15rem;margin:0 0 10px}
+pre{margin:0;padding:18px;background:var(--panel);border:1px solid var(--linea);border-radius:8px;overflow:auto;font:15px/1.55 ui-monospace,Consolas,monospace}
+@media(max-width:520px){.estado{grid-template-columns:1fr;gap:12px}.boton{flex:1 1 100%;text-align:center}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="19" fill="#3a403c"/><circle cx="20" cy="20" r="16.5" fill="#1f9d4d"/><circle cx="20" cy="15" r="5" fill="none" stroke="#fff" stroke-width="3.6"/><path d="M20 20v11" stroke="#fff" stroke-width="4"/></svg>
+<span>PicaioVideos</span>
+</header>
+<h1>Sube un programa.h y tu ESP32 se programa solo</h1>
+<p>GitHub compila tu código y lo publica aquí. Cada ESP32 conectado detecta la versión nueva, la descarga y se reinicia con ella.</p>
+<div class="acciones">
+<a class="boton lleno" id="subir" target="_blank" rel="noopener">Subir programa.h</a>
+<a class="boton" id="editar" target="_blank" rel="noopener">Editarlo en línea</a>
+</div>
+<section class="estado" aria-live="polite">
+<div id="version">v–</div>
+<div><div id="fase">Consultando…</div><div id="detalle"></div></div>
+</section>
+<h2>Programa publicado</h2>
+<pre><code id="codigo"></code></pre>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let repo = "", version = 0, vigilarHasta = 0, temporizador;
+
+function fase(texto, detalle = "", enlace = "", error = false) {
+  $("fase").textContent = texto;
+  $("fase").className = error ? "error" : "";
+  $("detalle").textContent = detalle;
+  if (enlace) {
+    const a = document.createElement("a");
+    a.href = enlace; a.target = "_blank"; a.rel = "noopener"; a.textContent = " Ver en GitHub";
+    $("detalle").append(a);
+  }
+}
+
+async function leerVersion() {
+  const r = await fetch("version.json?t=" + Date.now(), {cache: "no-store"});
+  if (!r.ok) throw new Error(r.status);
+  const m = await r.json();
+  if (m.version === version) return m;
+  version = m.version; repo = m.repo;
+  $("version").textContent = "v" + m.version;
+  $("subir").href = `https://github.com/${repo}/upload/main/firmware`;
+  $("editar").href = `https://github.com/${repo}/edit/main/firmware/programa.h`;
+  $("codigo").textContent = await (await fetch("programa.txt?t=" + Date.now(), {cache: "no-store"})).text();
+  return m;
+}
+
+// La API pública de GitHub permite 60 consultas por hora:
+// solo la consultamos seguido mientras esperamos una compilación.
+async function revisar() {
+  clearTimeout(temporizador);
+  let seguir = Date.now() < vigilarHasta;
+  try {
+    const m = await leerVersion();
+    const publicada = () => fase("Publicada", new Date(m.fecha).toLocaleString("es") + " · " + Math.round(m.tamano / 1024) + " KB");
+    const r = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/publicar.yml/runs?per_page=1`);
+    const run = r.ok ? (await r.json()).workflow_runs[0] : null;
+    if (run && run.status !== "completed") {
+      fase("Compilando v" + run.run_number + "…", "Los ESP32 siguen con la versión actual.", run.html_url);
+      vigilarHasta = Date.now() + 600000; seguir = true;
+    } else if (run && run.run_number > m.version && run.conclusion !== "success") {
+      fase("La v" + run.run_number + " no compiló", "Los ESP32 siguen con la v" + m.version + ".", run.html_url, true);
+    } else if (seguir && run && run.run_number > m.version) {
+      fase("Publicando v" + run.run_number + "…");
+    } else if (seguir && m.version <= esperada) {
+      fase("Esperando tu programa.h…", "Confirma los cambios en la pestaña de GitHub.");
+    } else { publicada(); seguir = false; }
+  } catch (e) {
+    fase("Sin conexión con el servidor", "Vuelvo a intentarlo en unos segundos.", "", true);
+    seguir = true;
+  }
+  if (seguir) temporizador = setTimeout(revisar, 15000);
+}
+
+let esperada = 0;
+for (const id of ["subir", "editar"]) $(id).addEventListener("click", () => {
+  esperada = version; vigilarHasta = Date.now() + 600000; revisar();
+});
+revisar();
+</script>
+</body>
+</html>
