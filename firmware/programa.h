@@ -8,7 +8,7 @@ void programaSetup() {
 
 void programaLoop() {
   digitalWrite(PIN_LED, HIGH);
-  delay(1000);
+  delay(200);
   digitalWrite(PIN_LED, LOW);
-  delay(1000);
+  delay(200);
 }
